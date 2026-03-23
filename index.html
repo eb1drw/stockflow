@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
+  <meta name="mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <meta name="apple-mobile-web-app-title" content="StockFlow"/>
+  <meta name="theme-color" content="#7B78F7"/>
+  <title>StockFlow</title>
+  <link rel="manifest" href="manifest.json"/>
+  <link rel="apple-touch-icon" href="icon.svg"/>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet"/>
+  <style>body{margin:0;padding:0;background:#0F0F13;overscroll-behavior:none;}</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useRef, useEffect } = React;
+
+const STORAGE_KEY = "stockflow_products";
+
+const initialProducts = [
+  { id: 1, name: "Monitor LG 27\"", sku: "MON-001", stock: 5, salePrice: 499, photo: null, purchases: [{ id: 1, purchaseDate: "2026-03-01", deliveryDate: "2026-03-10", quantity: 5, unitPrice: 320, supplier: "TechSupply S.A.", status: "entregado" }] },
+  { id: 2, name: "Teclado Mecánico Keychron", sku: "TEC-002", stock: 12, salePrice: 149, photo: null, purchases: [{ id: 1, purchaseDate: "2026-03-05", deliveryDate: "2026-03-18", quantity: 12, unitPrice: 95, supplier: "ImportTech", status: "en tránsito" }] },
+];
+
+const STATUS_COLORS = {
+  "pendiente": { bg: "#FFF3CD", text: "#856404", dot: "#FFC107" },
+  "en tránsito": { bg: "#D1ECF1", text: "#0C5460", dot: "#17A2B8" },
+  "entregado": { bg: "#D4EDDA", text: "#155724", dot: "#28A745" },
+  "cancelado": { bg: "#F8D7DA", text: "#721C24", dot: "#DC3545" },
+};
+
+function loadProducts() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) return JSON.parse(saved);
+  } catch(e) {}
+  return initialProducts;
+}
+
+function InventoryApp() {
+  const [products, setProductsRaw] = useState(loadProducts);
+  const setProducts = (updater) => {
+    setProductsRaw(prev => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch(e) {}
+      return next;
+    });
+  };
+
+  const [view, setView] = useState("inventory");
+  const [selectedProduct, setSelectedProduct] = useState(null);
+  const [showProductModal, setShowProductModal] = useState(false);
+  const [showPurchaseModal, setShowPurchaseModal] = useState(false);
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [editingPurchase, setEditingPurchase] = useState(null);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [toast, setToast] = useState(null);
+  const fileInputRef = useRef(null);
+  const videoRef = useRef(null);
+  const [showCamera, setShowCamera] = useState(false);
+  const [cameraStream, setCameraStream] = useState(null);
+  const [cameraError, setCameraError] = useState(null);
+  const [productSuggestions, setProductSuggestions] = useState([]);
+  const importRef = useRef(null);
+
+  const showToast = (msg, type = "success") => {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 3000);
+  };
+
+  const openCamera = async () => {
+    setCameraError(null);
+    setShowCamera(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+      setCameraStream(stream);
+      setTimeout(() => { if (videoRef.current) videoRef.current.srcObject = stream; }, 100);
+    } catch (err) {
+      setCameraError("No se pudo acceder a la cámara. Permití el acceso o usá 'Subir foto'.");
+    }
+  };
+
+  const closeCamera = () => {
+    if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
+    setCameraStream(null);
+    setShowCamera(false);
+    setCameraError(null);
+  };
+
+  const takePhoto = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d").drawImage(video, 0, 0);
+    setEditingProduct(prev => ({ ...prev, photo: canvas.toDataURL("image/jpeg", 0.85) }));
+    closeCamera();
+  };
+
+  const filteredProducts = products.filter(p =>
+    p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    p.sku.toLowerCase().includes(searchTerm.toLowerCase())
+  );
+
+  const allPurchases = products.flatMap(p =>
+    p.purchases.map(pur => ({ ...pur, productName: p.name, productId: p.id, productSku: p.sku }))
+  );
+
+  const openNewProduct = () => {
+    setEditingProduct({ name: "", sku: "", stock: 0, salePrice: 0, photo: null });
+    setShowProductModal(true);
+  };
+
+  const openEditProduct = (p) => {
+    setEditingProduct({ ...p });
+    setShowProductModal(true);
+  };
+
+  const saveProduct = () => {
+    if (!editingProduct.name || !editingProduct.sku) return showToast("Completa nombre y SKU", "error");
+    if (editingProduct.id) {
+      setProducts(prev => prev.map(p => p.id === editingProduct.id ? { ...p, ...editingProduct } : p));
+      showToast("Producto actualizado");
+    } else {
+      setProducts(prev => [...prev, { ...editingProduct, id: Date.now(), purchases: [] }]);
+      showToast("Producto creado");
+    }
+    setShowProductModal(false);
+    setEditingProduct(null);
+  };
+
+  const deleteProduct = (id) => {
+    setProducts(prev => prev.filter(p => p.id !== id));
+    showToast("Producto eliminado");
+  };
+
+  const handlePhotoChange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => setEditingProduct(prev => ({ ...prev, photo: ev.target.result }));
+    reader.readAsDataURL(file);
+  };
+
+  const openNewPurchase = (productId = null) => {
+    const linked = productId ? products.find(p => p.id === productId) : null;
+    setEditingPurchase({ productId: productId || null, productName: linked ? linked.name : "", purchaseDate: new Date().toISOString().slice(0, 10), deliveryDate: "", quantity: 1, unitPrice: 0, supplier: "", status: "pendiente" });
+    setProductSuggestions([]);
+    setShowPurchaseModal(true);
+  };
+
+  const openEditPurchase = (purchase, productId) => {
+    const linked = products.find(p => p.id === productId);
+    setEditingPurchase({ ...purchase, productId, productName: linked ? linked.name : (purchase.productName || "") });
+    setProductSuggestions([]);
+    setShowPurchaseModal(true);
+  };
+
+  const handleProductNameInput = (value) => {
+    setEditingPurchase(p => ({ ...p, productName: value, productId: null }));
+    if (!value.trim()) { setProductSuggestions([]); return; }
+    setProductSuggestions(products.filter(p => p.name.toLowerCase().includes(value.toLowerCase()) || p.sku.toLowerCase().includes(value.toLowerCase())));
+  };
+
+  const selectSuggestion = (prod) => {
+    setEditingPurchase(p => ({ ...p, productId: prod.id, productName: prod.name }));
+    setProductSuggestions([]);
+  };
+
+  const savePurchase = () => {
+    const { productId, productName, purchaseDate, deliveryDate, quantity, unitPrice, supplier, status } = editingPurchase;
+    if (!productName || !purchaseDate || !deliveryDate || !supplier) return showToast("Completa todos los campos", "error");
+    if (productId) {
+      setProducts(prev => prev.map(p => {
+        if (p.id !== productId) return p;
+        let newPurchases, stockDelta = 0;
+        if (editingPurchase.id) {
+          const old = p.purchases.find(pur => pur.id === editingPurchase.id);
+          if (old.status !== "entregado" && status === "entregado") stockDelta = Number(quantity);
+          if (old.status === "entregado" && status !== "entregado") stockDelta = -Number(old.quantity);
+          newPurchases = p.purchases.map(pur => pur.id === editingPurchase.id ? { ...pur, purchaseDate, deliveryDate, quantity: Number(quantity), unitPrice: Number(unitPrice), supplier, status } : pur);
+        } else {
+          newPurchases = [...p.purchases, { id: Date.now(), purchaseDate, deliveryDate, quantity: Number(quantity), unitPrice: Number(unitPrice), supplier, status }];
+          if (status === "entregado") stockDelta = Number(quantity);
+        }
+        return { ...p, purchases: newPurchases, stock: Math.max(0, p.stock + stockDelta) };
+      }));
+    } else {
+      const newPur = { id: Date.now(), purchaseDate, deliveryDate, quantity: Number(quantity), unitPrice: Number(unitPrice), supplier, status };
+      setProducts(prev => [...prev, { id: Date.now() + 1, name: productName, sku: "", stock: status === "entregado" ? Number(quantity) : 0, salePrice: 0, photo: null, purchases: [newPur] }]);
+    }
+    showToast(editingPurchase.id ? "Compra actualizada" : "Compra registrada");
+    setShowPurchaseModal(false);
+    setEditingPurchase(null);
+    setProductSuggestions([]);
+  };
+
+  const deletePurchase = (productId, purchaseId) => {
+    setProducts(prev => prev.map(p => {
+      if (p.id !== productId) return p;
+      const pur = p.purchases.find(x => x.id === purchaseId);
+      return { ...p, purchases: p.purchases.filter(x => x.id !== purchaseId), stock: Math.max(0, p.stock + (pur?.status === "entregado" ? -pur.quantity : 0)) };
+    }));
+    showToast("Compra eliminada");
+  };
+
+  const totalStock = products.reduce((a, p) => a + p.stock, 0);
+  const pendingDeliveries = allPurchases.filter(p => p.status === "en tránsito" || p.status === "pendiente").length;
+
+  const exportData = () => {
+    const data = { version: 1, exportedAt: new Date().toISOString(), products };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `stockflow-backup-${new Date().toISOString().slice(0,10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Datos exportados correctamente");
+  };
+
+  const importData = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const data = JSON.parse(ev.target.result);
+        if (!data.products || !Array.isArray(data.products)) throw new Error();
+        setProducts(data.products);
+        showToast(`Importados ${data.products.length} productos`);
+      } catch { showToast("Archivo no válido", "error"); }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  const printInventory = () => {
+    const w = window.open("", "_blank", "width=960,height=700");
+    if (!w) { showToast("Permite ventanas emergentes", "error"); return; }
+    const date = new Date().toLocaleDateString("es-ES", { day: "2-digit", month: "long", year: "numeric" });
+    const totalValor = products.reduce((s, p) => s + (p.salePrice||0) * p.stock, 0).toLocaleString("es-ES");
+    const rows = products.map((p,i) => `<tr style="background:${i%2===0?"#fff":"#fafafa"}">
+      <td style="padding:8px 12px;border-bottom:1px solid #eee;vertical-align:middle">${p.photo?`<img src="${p.photo}" style="width:48px;height:48px;object-fit:cover;border-radius:8px">`:`<div style="width:48px;height:48px;border-radius:8px;background:#f0f0f5;display:flex;align-items:center;justify-content:center;font-size:22px">📦</div>`}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #eee;font-weight:600;vertical-align:middle">${p.name}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #eee;color:#666;vertical-align:middle">${p.sku||"—"}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:center;font-weight:700;color:${p.stock>5?"#166534":p.stock>0?"#854d0e":"#991b1b"};vertical-align:middle">${p.stock}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:right;vertical-align:middle">${p.salePrice>0?"€"+p.salePrice.toLocaleString("es-ES"):"—"}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:right;font-weight:700;vertical-align:middle">${p.salePrice>0?"€"+(p.salePrice*p.stock).toLocaleString("es-ES"):"—"}</td>
+    </tr>`).join("");
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Inventario StockFlow</title><style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:Segoe UI,sans-serif;color:#111;padding:32px}@media print{body{padding:16px}}</style></head><body>
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #111;padding-bottom:12px;margin-bottom:24px">
+      <div><div style="font-size:26px;font-weight:800">📦 StockFlow</div><div style="font-size:13px;color:#555;margin-top:4px">Inventario completo</div></div>
+      <div style="text-align:right;font-size:12px;color:#555"><div>Generado el ${date}</div><div>${products.length} productos · ${totalStock} uds.</div></div>
+    </div>
+    <table style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead><tr style="background:#f4f4f8">
+        <th style="padding:10px 12px;text-align:left;border-bottom:2px solid #ccc;width:64px">Foto</th>
+        <th style="padding:10px 12px;text-align:left;border-bottom:2px solid #ccc">Producto</th>
+        <th style="padding:10px 12px;text-align:left;border-bottom:2px solid #ccc">SKU</th>
+        <th style="padding:10px 12px;text-align:center;border-bottom:2px solid #ccc">Stock</th>
+        <th style="padding:10px 12px;text-align:right;border-bottom:2px solid #ccc">Precio venta</th>
+        <th style="padding:10px 12px;text-align:right;border-bottom:2px solid #ccc">Valor stock</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr style="background:#f4f4f8;font-weight:800">
+        <td colspan="3" style="padding:12px;border-top:2px solid #111">TOTALES</td>
+        <td style="padding:12px;border-top:2px solid #111;text-align:center">${totalStock} uds.</td>
+        <td style="padding:12px;border-top:2px solid #111"></td>
+        <td style="padding:12px;border-top:2px solid #111;text-align:right">€${totalValor}</td>
+      </tr></tfoot>
+    </table>
+    <script>window.onload=function(){window.print()}<\/script></body></html>`);
+    w.document.close();
+  };
+
+  const printPurchases = () => {
+    const w = window.open("", "_blank", "width=960,height=700");
+    if (!w) { showToast("Permite ventanas emergentes", "error"); return; }
+    const date = new Date().toLocaleDateString("es-ES", { day: "2-digit", month: "long", year: "numeric" });
+    const sorted = [...allPurchases].sort((a,b) => a.purchaseDate < b.purchaseDate ? 1 : -1);
+    const totalGeneral = sorted.reduce((s,p) => s + p.unitPrice * p.quantity, 0);
+    const totalEntregado = sorted.filter(p=>p.status==="entregado").reduce((s,p)=>s+p.unitPrice*p.quantity,0);
+    const totalPendiente = sorted.filter(p=>p.status!=="entregado"&&p.status!=="cancelado").reduce((s,p)=>s+p.unitPrice*p.quantity,0);
+    const sc = { "entregado":"#166534","en tránsito":"#0c5460","pendiente":"#856404","cancelado":"#991b1b" };
+    const rows = sorted.map((p,i)=>`<tr style="background:${i%2===0?"#fff":"#fafafa"}">
+      <td style="padding:9px 10px;border-bottom:1px solid #eee;font-weight:600">${p.productName}</td>
+      <td style="padding:9px 10px;border-bottom:1px solid #eee;color:#666">${p.productSku||"—"}</td>
+      <td style="padding:9px 10px;border-bottom:1px solid #eee">${p.supplier}</td>
+      <td style="padding:9px 10px;border-bottom:1px solid #eee;text-align:center">${p.purchaseDate}</td>
+      <td style="padding:9px 10px;border-bottom:1px solid #eee;text-align:center">${p.deliveryDate}</td>
+      <td style="padding:9px 10px;border-bottom:1px solid #eee;text-align:center">${p.quantity}</td>
+      <td style="padding:9px 10px;border-bottom:1px solid #eee;text-align:right">€${p.unitPrice.toLocaleString("es-ES")}</td>
+      <td style="padding:9px 10px;border-bottom:1px solid #eee;text-align:right;font-weight:700">€${(p.unitPrice*p.quantity).toLocaleString("es-ES")}</td>
+      <td style="padding:9px 10px;border-bottom:1px solid #eee;text-align:center;font-weight:600;color:${sc[p.status]||"#333"}">${p.status}</td>
+    </tr>`).join("");
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Compras StockFlow</title><style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:Segoe UI,sans-serif;color:#111;padding:32px;font-size:12px}@media print{body{padding:16px}}</style></head><body>
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #111;padding-bottom:12px;margin-bottom:24px">
+      <div><div style="font-size:24px;font-weight:800">🛒 StockFlow</div><div style="font-size:12px;color:#555;margin-top:4px">Listado de compras</div></div>
+      <div style="text-align:right;font-size:11px;color:#555"><div>Generado el ${date}</div><div>${sorted.length} compras</div></div>
+    </div>
+    <table style="width:100%;border-collapse:collapse;font-size:11px">
+      <thead><tr style="background:#f4f4f8">
+        <th style="padding:8px 10px;text-align:left;border-bottom:2px solid #ccc">Producto</th>
+        <th style="padding:8px 10px;text-align:left;border-bottom:2px solid #ccc">SKU</th>
+        <th style="padding:8px 10px;text-align:left;border-bottom:2px solid #ccc">Proveedor</th>
+        <th style="padding:8px 10px;text-align:center;border-bottom:2px solid #ccc">F.Compra</th>
+        <th style="padding:8px 10px;text-align:center;border-bottom:2px solid #ccc">F.Entrega</th>
+        <th style="padding:8px 10px;text-align:center;border-bottom:2px solid #ccc">Cant.</th>
+        <th style="padding:8px 10px;text-align:right;border-bottom:2px solid #ccc">Precio/u</th>
+        <th style="padding:8px 10px;text-align:right;border-bottom:2px solid #ccc">Total</th>
+        <th style="padding:8px 10px;text-align:center;border-bottom:2px solid #ccc">Estado</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot>
+        <tr style="background:#f4f4f8;font-weight:800;font-size:12px"><td colspan="7" style="padding:10px;border-top:2px solid #111">TOTAL GENERAL</td><td style="padding:10px;border-top:2px solid #111;text-align:right">€${totalGeneral.toLocaleString("es-ES")}</td><td style="padding:10px;border-top:2px solid #111"></td></tr>
+        <tr style="background:#f9f9f9;font-size:11px"><td colspan="7" style="padding:8px 10px;color:#166534">↳ Entregado</td><td style="padding:8px 10px;text-align:right;color:#166534;font-weight:700">€${totalEntregado.toLocaleString("es-ES")}</td><td></td></tr>
+        <tr style="background:#f9f9f9;font-size:11px"><td colspan="7" style="padding:8px 10px;color:#854d0e">↳ Pendiente / tránsito</td><td style="padding:8px 10px;text-align:right;color:#854d0e;font-weight:700">€${totalPendiente.toLocaleString("es-ES")}</td><td></td></tr>
+      </tfoot>
+    </table>
+    <script>window.onload=function(){window.print()}<\/script></body></html>`);
+    w.document.close();
+  };
+
+  return (
+    <div style={{ fontFamily: "'DM Sans', sans-serif", minHeight: "100vh", background: "#0F0F13", color: "#E8E6FF" }}>
+      <style>{`
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-track { background: #1a1a22; } ::-webkit-scrollbar-thumb { background: #3D3A6B; border-radius: 3px; }
+        input, select, textarea { font-family: inherit; }
+        .btn { cursor: pointer; border: none; outline: none; transition: all .18s; }
+        .btn:active { transform: scale(.97); }
+        .card-hover { transition: box-shadow .2s, transform .2s; }
+        .card-hover:hover { box-shadow: 0 8px 32px #5B5BE344; transform: translateY(-2px); }
+        .fade-in { animation: fadeIn .3s ease; }
+        @keyframes fadeIn { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
+        .overlay { position:fixed; inset:0; background:rgba(0,0,0,.65); backdrop-filter:blur(6px); z-index:100; display:flex; align-items:center; justify-content:center; }
+        .modal { background:#18182A; border:1px solid #2E2E50; border-radius:20px; padding:28px; width:min(520px,95vw); max-height:90vh; overflow-y:auto; }
+        .field-label { font-size:11px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color:#9896C8; margin-bottom:6px; display:block; }
+        .field-input { width:100%; background:#0F0F1C; border:1.5px solid #2E2E50; border-radius:10px; padding:10px 14px; color:#E8E6FF; font-size:14px; transition:border-color .15s; }
+        .field-input:focus { outline:none; border-color:#7B78F7; }
+        select.field-input option { background:#18182A; }
+        .tag { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:600; }
+        .stat-card { background:linear-gradient(135deg,#18182A,#1E1E32); border:1px solid #2A2A44; border-radius:16px; padding:20px 24px; }
+        .purchase-row { background:#18182A; border:1px solid #232335; border-radius:12px; padding:14px 18px; margin-bottom:10px; transition:border-color .2s; }
+        .purchase-row:hover { border-color:#3D3A6B; }
+        .photo-zone { width:80px; height:80px; border-radius:12px; background:#1E1E30; border:2px dashed #3D3A6B; display:flex; align-items:center; justify-content:center; cursor:pointer; overflow:hidden; transition:border-color .2s; flex-shrink:0; }
+        .photo-zone:hover { border-color:#7B78F7; }
+        .toast { position:fixed; bottom:28px; right:28px; z-index:999; padding:12px 20px; border-radius:12px; font-size:14px; font-weight:500; backdrop-filter:blur(8px); animation:fadeIn .3s ease; }
+      `}</style>
+
+      {/* Header */}
+      <div style={{ background: "linear-gradient(90deg,#1A1A2E,#16213E)", borderBottom: "1px solid #2E2E50", padding: "0 16px" }}>
+        <div style={{ maxWidth: 1100, margin: "0 auto", display: "flex", alignItems: "center", justifyContent: "space-between", height: 60, flexWrap: "wrap", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ width: 32, height: 32, borderRadius: 10, background: "linear-gradient(135deg,#7B78F7,#A78BFA)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16 }}>📦</div>
+            <span style={{ fontFamily: "'Syne', sans-serif", fontSize: 18, fontWeight: 800, background: "linear-gradient(90deg,#C4C2FF,#A78BFA)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>StockFlow</span>
+          </div>
+          <div style={{ display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap" }}>
+            {["inventory", "purchases"].map(v => (
+              <button key={v} className="btn" onClick={() => setView(v)} style={{ padding: "7px 14px", borderRadius: 9, fontSize: 12, fontWeight: 600, background: view === v ? "#7B78F7" : "transparent", color: view === v ? "#fff" : "#9896C8", border: "1px solid " + (view === v ? "#7B78F7" : "transparent") }}>
+                {v === "inventory" ? "📋 Inventario" : "🛒 Compras"}
+              </button>
+            ))}
+            <div style={{ width: 1, height: 20, background: "#2E2E50", margin: "0 4px" }} />
+            <button className="btn" onClick={exportData} style={{ padding: "6px 12px", borderRadius: 9, fontSize: 12, fontWeight: 600, background: "transparent", color: "#9896C8", border: "1px solid #2E2E50" }}>⬆️ Exportar</button>
+            <button className="btn" onClick={() => importRef.current?.click()} style={{ padding: "6px 12px", borderRadius: 9, fontSize: 12, fontWeight: 600, background: "transparent", color: "#9896C8", border: "1px solid #2E2E50" }}>⬇️ Importar</button>
+            <input ref={importRef} type="file" accept=".json" style={{ display: "none" }} onChange={importData} />
+          </div>
+        </div>
+      </div>
+
+      <div style={{ maxWidth: 1100, margin: "0 auto", padding: "20px 16px" }}>
+        {/* Stats */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12, marginBottom: 22 }}>
+          {[
+            { label: "Productos", value: products.length, icon: "🗂️", color: "#7B78F7" },
+            { label: "Stock Total", value: totalStock, icon: "📦", color: "#34D399" },
+            { label: "Pendientes", value: pendingDeliveries, icon: "🚚", color: "#FBBF24" },
+          ].map(s => (
+            <div key={s.label} className="stat-card">
+              <div style={{ fontSize: 20, marginBottom: 4 }}>{s.icon}</div>
+              <div style={{ fontSize: 24, fontFamily: "'Syne',sans-serif", fontWeight: 800, color: s.color }}>{s.value}</div>
+              <div style={{ fontSize: 11, color: "#7A78A0", fontWeight: 500, marginTop: 1 }}>{s.label}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* Action bar */}
+        <div style={{ display: "flex", gap: 10, marginBottom: 18, flexWrap: "wrap" }}>
+          <input className="field-input" style={{ flex: 1, minWidth: 160 }} placeholder="🔍 Buscar..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
+          {view === "inventory" ? (
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="btn" onClick={printInventory} style={{ padding: "10px 14px", borderRadius: 10, background: "#1E2E1E", color: "#34D399", fontWeight: 600, fontSize: 13, border: "1px solid #1E3D1E" }}>🖨️ Imprimir</button>
+              <button className="btn" onClick={openNewProduct} style={{ padding: "10px 16px", borderRadius: 10, background: "#7B78F7", color: "#fff", fontWeight: 600, fontSize: 13 }}>+ Nuevo</button>
+            </div>
+          ) : (
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="btn" onClick={printPurchases} style={{ padding: "10px 14px", borderRadius: 10, background: "#1E2E1E", color: "#34D399", fontWeight: 600, fontSize: 13, border: "1px solid #1E3D1E" }}>🖨️ Imprimir</button>
+              <button className="btn" onClick={() => openNewPurchase()} style={{ padding: "10px 16px", borderRadius: 10, background: "#7B78F7", color: "#fff", fontWeight: 600, fontSize: 13 }}>+ Nueva</button>
+            </div>
+          )}
+        </div>
+
+        {/* INVENTORY */}
+        {view === "inventory" && (
+          <div className="fade-in" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(280px,1fr))", gap: 16 }}>
+            {filteredProducts.length === 0 && (
+              <div style={{ gridColumn: "1/-1", textAlign: "center", padding: 60, color: "#4A4870" }}>
+                <div style={{ fontSize: 48, marginBottom: 12 }}>📭</div>
+                <div>No hay productos. ¡Crea el primero!</div>
+              </div>
+            )}
+            {filteredProducts.map(p => (
+              <div key={p.id} className="card-hover" style={{ background: "#18182A", border: "1px solid #232335", borderRadius: 18, padding: 18, cursor: "pointer" }} onClick={() => setSelectedProduct(selectedProduct?.id === p.id ? null : p)}>
+                <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+                  <div style={{ width: 56, height: 56, borderRadius: 12, background: "#1E1E30", border: "1.5px solid #2E2E50", overflow: "hidden", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 26 }}>
+                    {p.photo ? <img src={p.photo} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : "📦"}
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}</div>
+                    <div style={{ fontSize: 11, color: "#6B69A0", marginBottom: 6 }}>SKU: {p.sku}</div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <div style={{ padding: "2px 10px", borderRadius: 999, background: p.stock > 5 ? "#0D2E1F" : p.stock > 0 ? "#2E2200" : "#2E0D0D", color: p.stock > 5 ? "#34D399" : p.stock > 0 ? "#FBBF24" : "#F87171", fontSize: 12, fontWeight: 700 }}>{p.stock} en stock</div>
+                      {p.salePrice > 0 && <div style={{ padding: "2px 10px", borderRadius: 999, background: "#1A1A3A", color: "#A78BFA", fontSize: 12, fontWeight: 700, border: "1px solid #3A2E6A" }}>€{p.salePrice.toLocaleString()}</div>}
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 7, marginTop: 14 }}>
+                  <button className="btn" onClick={e => { e.stopPropagation(); openEditProduct(p); }} style={{ flex: 1, padding: "7px", borderRadius: 8, background: "#232340", color: "#C4C2FF", fontSize: 12, fontWeight: 600, border: "1px solid #2E2E50" }}>✏️ Editar</button>
+                  <button className="btn" onClick={e => { e.stopPropagation(); openNewPurchase(p.id); }} style={{ flex: 1, padding: "7px", borderRadius: 8, background: "#1A2E1A", color: "#34D399", fontSize: 12, fontWeight: 600, border: "1px solid #1E3D1E" }}>🛒 Compra</button>
+                  <button className="btn" onClick={e => { e.stopPropagation(); deleteProduct(p.id); }} style={{ padding: "7px 10px", borderRadius: 8, background: "#2E1A1A", color: "#F87171", fontSize: 12, border: "1px solid #3D1E1E" }}>🗑</button>
+                </div>
+                {selectedProduct?.id === p.id && p.purchases.length > 0 && (
+                  <div style={{ marginTop: 14, borderTop: "1px solid #232335", paddingTop: 12 }}>
+                    <div style={{ fontSize: 10, fontWeight: 700, color: "#6B69A0", letterSpacing: ".07em", marginBottom: 8 }}>HISTORIAL DE COMPRAS</div>
+                    {p.purchases.map(pur => {
+                      const sc = STATUS_COLORS[pur.status] || STATUS_COLORS["pendiente"];
+                      return (
+                        <div key={pur.id} className="purchase-row" onClick={e => e.stopPropagation()}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                            <div>
+                              <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>{pur.supplier}</div>
+                              <div style={{ fontSize: 11, color: "#6B69A0" }}>📅 {pur.purchaseDate} → 🚚 {pur.deliveryDate}</div>
+                            </div>
+                            <div style={{ textAlign: "right" }}>
+                              <div style={{ fontWeight: 700, color: "#C4C2FF", fontSize: 13 }}>€{(pur.unitPrice * pur.quantity).toLocaleString()}</div>
+                              <div style={{ fontSize: 11, color: "#4A4870" }}>×{pur.quantity} @ €{pur.unitPrice}</div>
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
+                            <span className="tag" style={{ background: sc.bg + "22", color: sc.text }}>
+                              <span style={{ width: 6, height: 6, borderRadius: "50%", background: sc.dot, display: "inline-block" }}></span>
+                              {pur.status}
+                            </span>
+                            <div style={{ display: "flex", gap: 5 }}>
+                              <button className="btn" onClick={() => openEditPurchase(pur, p.id)} style={{ padding: "3px 9px", borderRadius: 6, background: "#232340", color: "#C4C2FF", fontSize: 11, border: "1px solid #2E2E50" }}>✏️</button>
+                              <button className="btn" onClick={() => deletePurchase(p.id, pur.id)} style={{ padding: "3px 9px", borderRadius: 6, background: "#2E1A1A", color: "#F87171", fontSize: 11, border: "none" }}>🗑</button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* PURCHASES */}
+        {view === "purchases" && (
+          <div className="fade-in">
+            {allPurchases.length === 0 && (
+              <div style={{ textAlign: "center", padding: 60, color: "#4A4870" }}>
+                <div style={{ fontSize: 48, marginBottom: 12 }}>🛒</div>
+                <div>No hay compras registradas aún.</div>
+              </div>
+            )}
+            {(() => {
+              const filtered = allPurchases
+                .filter(p => p.productName.toLowerCase().includes(searchTerm.toLowerCase()) || p.productSku?.toLowerCase().includes(searchTerm.toLowerCase()) || p.supplier.toLowerCase().includes(searchTerm.toLowerCase()))
+                .sort((a,b) => a.purchaseDate < b.purchaseDate ? 1 : -1);
+              const totalGeneral = filtered.reduce((s,p) => s + p.unitPrice * p.quantity, 0);
+              const totalEntregado = filtered.filter(p=>p.status==="entregado").reduce((s,p)=>s+p.unitPrice*p.quantity,0);
+              const totalPendiente = filtered.filter(p=>p.status!=="entregado"&&p.status!=="cancelado").reduce((s,p)=>s+p.unitPrice*p.quantity,0);
+              return (
+                <>
+                  {filtered.map(pur => {
+                    const sc = STATUS_COLORS[pur.status] || STATUS_COLORS["pendiente"];
+                    const lineTotal = pur.unitPrice * pur.quantity;
+                    return (
+                      <div key={pur.id + "-" + pur.productId} className="purchase-row fade-in" style={{ marginBottom: 12 }}>
+                        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                          <div>
+                            <div style={{ fontWeight: 700, fontSize: 14 }}>{pur.productName}</div>
+                            <div style={{ fontSize: 11, color: "#6B69A0", marginTop: 2 }}>{pur.productSku ? `SKU: ${pur.productSku} · ` : ""}{pur.supplier}</div>
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <span className="tag" style={{ background: sc.bg + "22", color: sc.text }}>
+                              <span style={{ width: 6, height: 6, borderRadius: "50%", background: sc.dot, display: "inline-block" }}></span>
+                              {pur.status}
+                            </span>
+                            <button className="btn" onClick={() => openEditPurchase(pur, pur.productId)} style={{ padding: "5px 10px", borderRadius: 7, background: "#232340", color: "#C4C2FF", fontSize: 12, border: "1px solid #2E2E50" }}>✏️</button>
+                            <button className="btn" onClick={() => deletePurchase(pur.productId, pur.id)} style={{ padding: "5px 10px", borderRadius: 7, background: "#2E1A1A", color: "#F87171", fontSize: 12, border: "none" }}>🗑</button>
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: 14, fontSize: 12, color: "#8886B8", margin: "8px 0", flexWrap: "wrap" }}>
+                          <span>📅 Compra: <strong style={{ color: "#C4C2FF" }}>{pur.purchaseDate}</strong></span>
+                          <span>🚚 Entrega: <strong style={{ color: "#C4C2FF" }}>{pur.deliveryDate}</strong></span>
+                        </div>
+                        <div style={{ display: "flex", background: "#13131F", borderRadius: 10, overflow: "hidden", border: "1px solid #2A2A40" }}>
+                          <div style={{ flex: 1, padding: "9px 12px", borderRight: "1px solid #2A2A40", textAlign: "center" }}>
+                            <div style={{ fontSize: 9, color: "#6B69A0", fontWeight: 600, letterSpacing: ".06em", marginBottom: 2 }}>PRECIO/U</div>
+                            <div style={{ fontSize: 15, fontWeight: 700, color: "#C4C2FF" }}>€{pur.unitPrice.toLocaleString()}</div>
+                          </div>
+                          <div style={{ flex: 1, padding: "9px 12px", borderRight: "1px solid #2A2A40", textAlign: "center" }}>
+                            <div style={{ fontSize: 9, color: "#6B69A0", fontWeight: 600, letterSpacing: ".06em", marginBottom: 2 }}>CANTIDAD</div>
+                            <div style={{ fontSize: 15, fontWeight: 700, color: "#C4C2FF" }}>×{pur.quantity}</div>
+                          </div>
+                          <div style={{ flex: 1, padding: "9px 12px", textAlign: "center", background: "#1A1830" }}>
+                            <div style={{ fontSize: 9, color: "#9896C8", fontWeight: 600, letterSpacing: ".06em", marginBottom: 2 }}>TOTAL</div>
+                            <div style={{ fontSize: 16, fontWeight: 800, color: "#7B78F7", fontFamily: "'Syne',sans-serif" }}>€{lineTotal.toLocaleString()}</div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {filtered.length > 0 && (
+                    <div style={{ marginTop: 20, background: "linear-gradient(135deg,#1A1A2E,#1E1A38)", border: "1px solid #3D3A6B", borderRadius: 16, padding: "18px 20px" }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: "#6B69A0", letterSpacing: ".08em", marginBottom: 14 }}>RESUMEN DE COMPRAS</div>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12 }}>
+                        {[
+                          { label: "Total general", value: totalGeneral, color: "#C4C2FF" },
+                          { label: "Entregado", value: totalEntregado, color: "#34D399" },
+                          { label: "Pendiente", value: totalPendiente, color: "#FBBF24" },
+                        ].map(s => (
+                          <div key={s.label} style={{ textAlign: "center", borderLeft: s.label !== "Total general" ? "1px solid #2E2E50" : "none", paddingLeft: s.label !== "Total general" ? 12 : 0 }}>
+                            <div style={{ fontSize: 10, color: "#6B69A0", marginBottom: 3 }}>{s.label}</div>
+                            <div style={{ fontFamily: "'Syne',sans-serif", fontWeight: 800, fontSize: 18, color: s.color }}>€{s.value.toLocaleString()}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        )}
+      </div>
+
+      {/* PRODUCT MODAL */}
+      {showProductModal && editingProduct && (
+        <div className="overlay" onClick={() => setShowProductModal(false)}>
+          <div className="modal fade-in" onClick={e => e.stopPropagation()}>
+            <div style={{ fontFamily: "'Syne',sans-serif", fontSize: 19, fontWeight: 800, marginBottom: 20, color: "#C4C2FF" }}>
+              {editingProduct.id ? "✏️ Editar Producto" : "➕ Nuevo Producto"}
+            </div>
+            <div style={{ display: "flex", gap: 14, marginBottom: 18, alignItems: "flex-start" }}>
+              <div>
+                <div className="photo-zone" onClick={openCamera}>
+                  {editingProduct.photo ? <img src={editingProduct.photo} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <span style={{ fontSize: 26 }}>📷</span>}
+                </div>
+                <div style={{ fontSize: 10, color: "#7B78F7", textAlign: "center", marginTop: 4, cursor: "pointer" }} onClick={openCamera}>Cámara</div>
+                <div style={{ fontSize: 10, color: "#4A4870", textAlign: "center", marginTop: 2, cursor: "pointer", textDecoration: "underline" }} onClick={() => fileInputRef.current?.click()}>Subir foto</div>
+                <input ref={fileInputRef} type="file" accept="image/*" style={{ display: "none" }} onChange={handlePhotoChange} />
+              </div>
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
+                <div>
+                  <label className="field-label">Nombre</label>
+                  <input className="field-input" value={editingProduct.name} onChange={e => setEditingProduct(p => ({ ...p, name: e.target.value }))} placeholder="Ej: Monitor LG 27" />
+                </div>
+                <div>
+                  <label className="field-label">SKU / Código</label>
+                  <input className="field-input" value={editingProduct.sku} onChange={e => setEditingProduct(p => ({ ...p, sku: e.target.value }))} placeholder="Ej: MON-001" />
+                </div>
+              </div>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 20 }}>
+              <div>
+                <label className="field-label">Stock</label>
+                <input className="field-input" type="number" min="0" value={editingProduct.stock} onChange={e => setEditingProduct(p => ({ ...p, stock: Number(e.target.value) }))} />
+              </div>
+              <div>
+                <label className="field-label">Precio de Venta</label>
+                <input className="field-input" type="number" min="0" step="0.01" value={editingProduct.salePrice ?? 0} onChange={e => setEditingProduct(p => ({ ...p, salePrice: Number(e.target.value) }))} />
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button className="btn" onClick={() => setShowProductModal(false)} style={{ flex: 1, padding: 12, borderRadius: 10, background: "#232340", color: "#9896C8", fontWeight: 600, border: "1px solid #2E2E50" }}>Cancelar</button>
+              <button className="btn" onClick={saveProduct} style={{ flex: 2, padding: 12, borderRadius: 10, background: "#7B78F7", color: "#fff", fontWeight: 700, fontSize: 14 }}>Guardar</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PURCHASE MODAL */}
+      {showPurchaseModal && editingPurchase && (
+        <div className="overlay" onClick={() => setShowPurchaseModal(false)}>
+          <div className="modal fade-in" onClick={e => e.stopPropagation()}>
+            <div style={{ fontFamily: "'Syne',sans-serif", fontSize: 19, fontWeight: 800, marginBottom: 20, color: "#C4C2FF" }}>
+              {editingPurchase.id ? "✏️ Editar Compra" : "🛒 Nueva Compra"}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ position: "relative" }}>
+                <label className="field-label">Producto</label>
+                <input className="field-input" value={editingPurchase.productName || ""} onChange={e => handleProductNameInput(e.target.value)} placeholder="Escribe el nombre del producto..." autoComplete="off" />
+                {productSuggestions.length > 0 && (
+                  <div style={{ position: "absolute", top: "100%", left: 0, right: 0, background: "#1E1E32", border: "1.5px solid #3D3A6B", borderRadius: 10, zIndex: 200, overflow: "hidden", marginTop: 4, boxShadow: "0 8px 24px rgba(0,0,0,.5)" }}>
+                    {productSuggestions.map(prod => (
+                      <div key={prod.id} onClick={() => selectSuggestion(prod)} style={{ padding: "10px 14px", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid #2A2A44" }}
+                        onMouseEnter={e => e.currentTarget.style.background = "#2A2A44"}
+                        onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
+                        <span style={{ fontSize: 13, color: "#E8E6FF", fontWeight: 500 }}>{prod.name}</span>
+                        <span style={{ fontSize: 11, color: "#6B69A0" }}>{prod.sku} · stock: {prod.stock}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {editingPurchase.productId && <div style={{ marginTop: 4, fontSize: 11, color: "#34D399" }}>✓ Vinculado al inventario</div>}
+                {!editingPurchase.productId && editingPurchase.productName && <div style={{ marginTop: 4, fontSize: 11, color: "#FBBF24" }}>⚡ Se creará como nuevo producto</div>}
+              </div>
+              <div>
+                <label className="field-label">Proveedor</label>
+                <input className="field-input" value={editingPurchase.supplier} onChange={e => setEditingPurchase(p => ({ ...p, supplier: e.target.value }))} placeholder="Ej: TechSupply S.A." />
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                <div>
+                  <label className="field-label">Fecha Compra</label>
+                  <input className="field-input" type="date" value={editingPurchase.purchaseDate} onChange={e => setEditingPurchase(p => ({ ...p, purchaseDate: e.target.value }))} />
+                </div>
+                <div>
+                  <label className="field-label">Fecha Entrega</label>
+                  <input className="field-input" type="date" value={editingPurchase.deliveryDate} onChange={e => setEditingPurchase(p => ({ ...p, deliveryDate: e.target.value }))} />
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                <div>
+                  <label className="field-label">Cantidad</label>
+                  <input className="field-input" type="number" min="1" value={editingPurchase.quantity} onChange={e => setEditingPurchase(p => ({ ...p, quantity: e.target.value }))} />
+                </div>
+                <div>
+                  <label className="field-label">Precio Unitario</label>
+                  <input className="field-input" type="number" min="0" step="0.01" value={editingPurchase.unitPrice} onChange={e => setEditingPurchase(p => ({ ...p, unitPrice: e.target.value }))} />
+                </div>
+              </div>
+              <div>
+                <label className="field-label">Estado</label>
+                <select className="field-input" value={editingPurchase.status} onChange={e => setEditingPurchase(p => ({ ...p, status: e.target.value }))}>
+                  <option value="pendiente">Pendiente</option>
+                  <option value="en tránsito">En tránsito</option>
+                  <option value="entregado">Entregado</option>
+                  <option value="cancelado">Cancelado</option>
+                </select>
+              </div>
+              {editingPurchase.quantity && editingPurchase.unitPrice ? (
+                <div style={{ background: "#1A1A2E", border: "1px solid #2E2E50", borderRadius: 10, padding: "10px 14px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span style={{ color: "#6B69A0", fontSize: 13 }}>Total estimado</span>
+                  <span style={{ fontFamily: "'Syne',sans-serif", fontWeight: 800, fontSize: 18, color: "#7B78F7" }}>€{(editingPurchase.quantity * editingPurchase.unitPrice).toLocaleString()}</span>
+                </div>
+              ) : null}
+            </div>
+            <div style={{ display: "flex", gap: 10, marginTop: 20 }}>
+              <button className="btn" onClick={() => setShowPurchaseModal(false)} style={{ flex: 1, padding: 12, borderRadius: 10, background: "#232340", color: "#9896C8", fontWeight: 600, border: "1px solid #2E2E50" }}>Cancelar</button>
+              <button className="btn" onClick={savePurchase} style={{ flex: 2, padding: 12, borderRadius: 10, background: "#7B78F7", color: "#fff", fontWeight: 700, fontSize: 14 }}>Guardar</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CAMERA MODAL */}
+      {showCamera && (
+        <div className="overlay" style={{ zIndex: 300 }}>
+          <div className="modal fade-in" style={{ width: "min(460px,95vw)", padding: 22 }}>
+            <div style={{ fontFamily: "'Syne',sans-serif", fontSize: 17, fontWeight: 800, color: "#C4C2FF", marginBottom: 14 }}>📷 Tomar foto</div>
+            {cameraError ? (
+              <div style={{ color: "#F87171", fontSize: 13, marginBottom: 14, background: "#2E1A1A", padding: 12, borderRadius: 10 }}>{cameraError}</div>
+            ) : (
+              <div style={{ position: "relative", borderRadius: 12, overflow: "hidden", background: "#000", aspectRatio: "4/3", marginBottom: 14 }}>
+                <video ref={videoRef} autoPlay playsInline muted style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+                {!cameraStream && <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#4A4870", fontSize: 13 }}>Iniciando cámara...</div>}
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 10 }}>
+              <button className="btn" onClick={closeCamera} style={{ flex: 1, padding: 12, borderRadius: 10, background: "#232340", color: "#9896C8", fontWeight: 600, border: "1px solid #2E2E50" }}>Cancelar</button>
+              {!cameraError && <button className="btn" onClick={takePhoto} style={{ flex: 2, padding: 12, borderRadius: 10, background: "#7B78F7", color: "#fff", fontWeight: 700, fontSize: 14 }}>📸 Capturar</button>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast */}
+      {toast && (
+        <div className="toast" style={{ background: toast.type === "error" ? "#2E1A1A" : "#1A2E1A", color: toast.type === "error" ? "#F87171" : "#34D399", border: `1px solid ${toast.type === "error" ? "#3D1E1E" : "#1E3D1E"}` }}>
+          {toast.type === "error" ? "⚠️" : "✅"} {toast.msg}
+        </div>
+      )}
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<InventoryApp />);
+</script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js')
+      .then(r => console.log('SW OK', r.scope))
+      .catch(e => console.warn('SW fail', e));
+  });
+}
+let deferredPrompt;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredPrompt = e;
+  setTimeout(() => {
+    const b = document.getElementById('install-banner');
+    if (b) b.style.display = 'flex';
+  }, 2000);
+});
+document.addEventListener('click', e => {
+  if (e.target.id === 'install-btn' && deferredPrompt) {
+    deferredPrompt.prompt();
+    deferredPrompt.userChoice.then(() => {
+      deferredPrompt = null;
+      document.getElementById('install-banner').style.display = 'none';
+    });
+  }
+  if (e.target.id === 'dismiss-install') {
+    document.getElementById('install-banner').style.display = 'none';
+  }
+});
+</script>
+<div id="install-banner" style="display:none;position:fixed;bottom:0;left:0;right:0;background:linear-gradient(135deg,#1A1A2E,#18182A);border-top:1px solid #3D3A6B;padding:14px 20px;z-index:9999;align-items:center;justify-content:space-between;gap:12px;">
+  <div style="display:flex;align-items:center;gap:10px">
+    <span style="font-size:24px">📦</span>
+    <div>
+      <div style="color:#C4C2FF;font-weight:700;font-size:14px">Instalar StockFlow</div>
+      <div style="color:#6B69A0;font-size:12px">Añadir a pantalla de inicio</div>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px">
+    <button id="dismiss-install" style="padding:8px 14px;border-radius:8px;background:#232340;color:#9896C8;border:1px solid #2E2E50;font-size:13px;cursor:pointer">Ahora no</button>
+    <button id="install-btn" style="padding:8px 16px;border-radius:8px;background:#7B78F7;color:#fff;border:none;font-size:13px;font-weight:700;cursor:pointer">Instalar</button>
+  </div>
+</div>
+</body>
+</html>
